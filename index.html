@@ -54,6 +54,17 @@
               <div id="hud-mp-leaderboard" class="hud-mp-leaderboard hidden" aria-label="Live Race Standings"></div>
             </div>
 
+            <!-- Top-Right Graphics Quality Cycle Button (Desktop & Landscape HUD) -->
+            <button
+              id="btn-hud-graphics"
+              class="hud-mute-btn hud-gfx-btn"
+              type="button"
+              aria-label="Cycle Graphics Quality (Low / Med / High)"
+              title="Graphics Quality: Low / Med / High"
+            >
+              <span class="hud-gfx-label">GFX: <span id="hud-graphics-status">HIGH</span></span>
+            </button>
+
             <!-- Top-Right Touch Controls Toggle (Auto on Mobile, Toggleable on Desktop) -->
             <button
               id="btn-toggle-touch"
@@ -160,6 +171,14 @@
                     aria-pressed="false"
                   >
                     STEER: <span id="welcome-steer-status">BUTTONS</span>
+                  </button>
+                  <button
+                    id="btn-welcome-graphics-toggle"
+                    class="welcome-touch-toggle-btn welcome-gfx-toggle-btn"
+                    type="button"
+                    title="Switch Graphics Quality (Low / Med / High)"
+                  >
+                    GRAPHICS: <span id="welcome-graphics-status">HIGH</span>
                   </button>
                 </div>
 

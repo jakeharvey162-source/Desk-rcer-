@@ -1147,8 +1147,9 @@ export function buildProceduralDeskDiorama(manifest) {
   windowPaneMesh.position.set(0, 0.18, -0.018);
   windowBackdropGroup.add(windowPaneMesh);
 
+  const blindSlatGeo = new THREE.BoxGeometry(0.92, 0.008, 0.028);
   for (let s = 0; s < 7; s++) {
-    const slat = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.008, 0.028), blindSlatMat);
+    const slat = new THREE.Mesh(blindSlatGeo, blindSlatMat);
     slat.position.set(0, 0.06 + s * 0.048, 0);
     slat.rotation.x = 0.38;
     windowBackdropGroup.add(slat);
@@ -1207,22 +1208,21 @@ export function buildProceduralDeskDiorama(manifest) {
   deckPlate.receiveShadow = true;
   upperDeck.add(deckPlate);
 
-  // 4 Silicone grip pads + U-shaped front stop hooks
+  // 4 Silicone grip pads + U-shaped front stop hooks (shared geometries)
+  const siliconePadGeo = new THREE.BoxGeometry(0.042, 0.003, 0.026);
   for (const [px, pz] of [
     [-0.09, -0.07],
     [0.09, -0.07],
     [-0.09, 0.07],
     [0.09, 0.07],
   ]) {
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.003, 0.026), siliconePadMat);
+    const pad = new THREE.Mesh(siliconePadGeo, siliconePadMat);
     pad.position.set(px, 0.0045, pz);
     upperDeck.add(pad);
   }
+  const boyataHookGeo = new THREE.BoxGeometry(0.024, 0.018, 0.014);
   for (const hx of [-0.085, 0.085]) {
-    const hook = new THREE.Mesh(
-      new THREE.BoxGeometry(0.024, 0.018, 0.014),
-      darkAnodizedAlumMat
-    );
+    const hook = new THREE.Mesh(boyataHookGeo, darkAnodizedAlumMat);
     hook.position.set(hx, 0.01, 0.103);
     hook.castShadow = true;
     upperDeck.add(hook);
@@ -1272,11 +1272,9 @@ export function buildProceduralDeskDiorama(manifest) {
   catGroup.add(catHead);
 
   // White muzzle cheeks
+  const catCheekGeo = new THREE.SphereGeometry(0.0085, 16, 16);
   for (const cx of [-0.007, 0.007]) {
-    const cheek = new THREE.Mesh(
-      new THREE.SphereGeometry(0.0085, 16, 16),
-      whiteCeramicMat
-    );
+    const cheek = new THREE.Mesh(catCheekGeo, whiteCeramicMat);
     cheek.position.set(cx, 0.05, 0.021);
     catGroup.add(cheek);
   }
@@ -1292,18 +1290,20 @@ export function buildProceduralDeskDiorama(manifest) {
     roughness: 0.08,
     metalness: 0.2,
   });
+  const catEyeGeo = new THREE.SphereGeometry(0.0038, 14, 14);
   for (const ex of [-0.0095, 0.0095]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.0038, 14, 14), eyeMat);
+    const eye = new THREE.Mesh(catEyeGeo, eyeMat);
     eye.position.set(ex, 0.059, 0.022);
     catGroup.add(eye);
   }
 
   // Perky triangular ears
+  const catEarGeo = new THREE.ConeGeometry(0.009, 0.018, 16);
   for (const [ex, rotZ] of [
     [-0.014, 0.32],
     [0.014, -0.32],
   ]) {
-    const ear = new THREE.Mesh(new THREE.ConeGeometry(0.009, 0.018, 16), gingerFurMat);
+    const ear = new THREE.Mesh(catEarGeo, gingerFurMat);
     ear.position.set(ex, 0.072, 0.002);
     ear.rotation.z = rotZ;
     ear.castShadow = true;
@@ -1311,8 +1311,9 @@ export function buildProceduralDeskDiorama(manifest) {
   }
 
   // Front white paws & curled ginger tail + tabby back stripes
+  const catPawGeo = new THREE.SphereGeometry(0.0085, 16, 14);
   for (const px of [-0.011, 0.011]) {
-    const paw = new THREE.Mesh(new THREE.SphereGeometry(0.0085, 16, 14), whiteCeramicMat);
+    const paw = new THREE.Mesh(catPawGeo, whiteCeramicMat);
     paw.scale.set(1.0, 0.65, 1.3);
     paw.position.set(px, 0.006, 0.022);
     catGroup.add(paw);
@@ -1336,14 +1337,12 @@ export function buildProceduralDeskDiorama(manifest) {
   monitorGroup.position.set(0.01, 0.0, -0.245);
 
   // V-wing UltraGear stand base
+  const monitorWingGeo = new THREE.BoxGeometry(0.14, 0.012, 0.026);
   for (const [ang, ox] of [
     [0.55, -0.055],
     [-0.55, 0.055],
   ]) {
-    const wing = new THREE.Mesh(
-      new THREE.BoxGeometry(0.14, 0.012, 0.026),
-      matteBlackPlasticMat
-    );
+    const wing = new THREE.Mesh(monitorWingGeo, matteBlackPlasticMat);
     wing.position.set(ox, 0.006, 0.018);
     wing.rotation.y = ang;
     wing.castShadow = true;
@@ -1793,12 +1792,10 @@ export function buildProceduralDeskDiorama(manifest) {
     grooveStrip.quaternion.copy(forearmBeam.quat);
     group.add(grooveStrip);
 
+    const fifineClipGeo = new THREE.BoxGeometry(0.0195, 0.0165, 0.012);
     for (const clipFrac of [0.32, 0.68]) {
       const clipPos = new THREE.Vector3().lerpVectors(elbowPos, wristPos, clipFrac);
-      const clipMesh = new THREE.Mesh(
-        new THREE.BoxGeometry(0.0195, 0.0165, 0.012),
-        matteBlackPlasticMat
-      );
+      const clipMesh = new THREE.Mesh(fifineClipGeo, matteBlackPlasticMat);
       clipMesh.position.copy(clipPos);
       clipMesh.quaternion.copy(forearmBeam.quat);
       clipMesh.castShadow = true;

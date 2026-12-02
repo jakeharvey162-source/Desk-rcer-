@@ -278,6 +278,35 @@ body {
     0 3px 10px rgba(0, 0, 0, 0.88);
 }
 
+.hud-gfx-btn {
+  width: auto;
+  padding: 0 11px;
+  font-family: 'Orbitron', sans-serif;
+  font-style: italic;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.hud-gfx-label {
+  display: inline-block;
+  transform: skewX(12deg);
+  white-space: nowrap;
+}
+
+.hud-gfx-btn[data-quality='low'] .hud-gfx-label span {
+  color: #56f0a5;
+}
+
+.hud-gfx-btn[data-quality='med'] .hud-gfx-label span {
+  color: #ffd27d;
+}
+
+.hud-gfx-btn[data-quality='high'] .hud-gfx-label span {
+  color: #00e5ff;
+}
+
 .hud-menu-btn {
   display: none;
 }
@@ -827,6 +856,30 @@ body.has-touch-controls .welcome-steer-toggle-btn {
 
 .welcome-steer-toggle-btn.is-tilt span {
   color: #ffd27d;
+}
+
+.welcome-gfx-toggle-btn {
+  margin-top: 6px;
+}
+
+.welcome-gfx-toggle-btn[data-quality='low'] span {
+  color: #56f0a5;
+}
+
+.welcome-gfx-toggle-btn[data-quality='med'] span {
+  color: #ffd27d;
+}
+
+.welcome-gfx-toggle-btn[data-quality='high'] span {
+  color: #00e5ff;
+}
+
+/* Eliminate expensive compositor blur over WebGL canvas in Low/Mobile quality mode */
+body.gfx-low .welcome-dialog-card,
+body.gfx-low .mobile-ctrl-btn,
+body.gfx-low .mobile-steer-mode-btn {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 .welcome-footer-row {
@@ -1760,7 +1813,8 @@ body.has-tilt-steering .mobile-tilt-meter {
 
   .hud-top-left-stack,
   #hud-brand-logo,
-  #btn-toggle-touch {
+  #btn-toggle-touch,
+  #btn-hud-graphics {
     display: none !important;
   }
 
@@ -2375,7 +2429,7 @@ body.has-tilt-steering .mobile-tilt-meter {
   }
 
   .welcome-touch-toggle-btn {
-    margin-top: 7px;
+    margin-top: 6px;
     padding: 5px 6px;
     font-size: 8.8px;
   }

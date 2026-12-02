@@ -1024,16 +1024,14 @@ function buildProceduralBed(bedGreyFabricMat, crispWhiteDuvetMat, darkWalnutMat)
   bedGroup.add(bedFrame);
 
   // 4 Recessed Dark Oak Corner Legs (Y in [-0.730, -0.67])
+  const bedLegGeo = new THREE.CylinderGeometry(0.026, 0.02, 0.065, 12);
   for (const [bx, bz] of [
     [-1.94, -0.18],
     [-0.70, -0.18],
     [-1.94, 1.54],
     [-0.70, 1.54],
   ]) {
-    const bLeg = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.026, 0.02, 0.065, 12),
-      darkWalnutMat
-    );
+    const bLeg = new THREE.Mesh(bedLegGeo, darkWalnutMat);
     bLeg.position.set(bx, -0.697, bz);
     bedGroup.add(bLeg);
   }

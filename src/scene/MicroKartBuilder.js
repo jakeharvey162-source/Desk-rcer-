@@ -655,6 +655,7 @@ export function buildMicroKart(options = {}) {
     uniforms: {
       uSparkScale: {value: 0.58},
       tSceneDepth: {value: null},
+      uUseSceneDepth: {value: 1.0},
       uNearClip: {value: 0.0015},
       uFarClip: {value: 12.0},
       uFocus: {value: 0.12},
@@ -708,6 +709,7 @@ export function buildMicroKart(options = {}) {
       #include <common>
       #include <packing>
       uniform sampler2D tSceneDepth;
+      uniform float uUseSceneDepth;
       uniform float uNearClip;
       uniform float uFarClip;
       uniform vec2 uResolution;
@@ -722,10 +724,12 @@ export function buildMicroKart(options = {}) {
         if (d > 0.5) discard;
 
         // Hardware depth occlusion against closer opaque 3D geometry (kart body, track, lamp column)
-        vec2 screenUv = gl_FragCoord.xy / max(vec2(1.0), uResolution);
-        float rawSceneDepth = texture2D(tSceneDepth, screenUv).x;
-        float sceneViewZ = perspectiveDepthToViewZ(rawSceneDepth, uNearClip, uFarClip);
-        if (sceneViewZ > vViewZ + 0.0015) discard;
+        if (uUseSceneDepth > 0.5) {
+          vec2 screenUv = gl_FragCoord.xy / max(vec2(1.0), uResolution);
+          float rawSceneDepth = texture2D(tSceneDepth, screenUv).x;
+          float sceneViewZ = perspectiveDepthToViewZ(rawSceneDepth, uNearClip, uFarClip);
+          if (sceneViewZ > vViewZ + 0.0015) discard;
+        }
 
         // Soft circular radial fire-ember profile:
         // When in focus (vDofFactor == 0.0), renders a razor-sharp incandescent core + tight ember glow.
@@ -773,14 +777,16 @@ export function buildMicroKart(options = {}) {
     }
     lastWheelUpdateTime = now;
 
-    const wheelSpinDelta = (speed / 0.002) * dt;
+    const clampedDt = Math.min(dt || 0, 0.05);
+    const wheelSpinDelta = (speed / 0.002) * clampedDt;
     for (const w of wheelMeshes) {
       w.rotation.x += wheelSpinDelta;
     }
 
     const targetSteerRad = THREE.MathUtils.clamp(steerAngle, -0.52, 0.52);
+    const steerLerp = 1.0 - Math.exp(-16.0 * clampedDt);
     for (const p of frontPivots) {
-      p.rotation.y = THREE.MathUtils.lerp(p.rotation.y, targetSteerRad, Math.min(1, dt * 16));
+      p.rotation.y = THREE.MathUtils.lerp(p.rotation.y, targetSteerRad, steerLerp);
     }
     steeringWheel.rotation.z = targetSteerRad * 1.6;
     driverHead.rotation.z = -targetSteerRad * 0.45;
@@ -788,23 +794,24 @@ export function buildMicroKart(options = {}) {
   }
 
   function updateKartVisuals(dt, state) {
+    const clampedDt = Math.min(dt || 0, 0.05);
     const steerAngle =
       state.steerAngle !== undefined
         ? state.steerAngle - (state.driftAngle || 0.0) * 0.35
         : -(state.steerInput || 0.0) * 0.45 - (state.driftAngle || 0.0) * 0.35;
 
-    updateWheels(dt, state.speed, steerAngle);
+    updateWheels(clampedDt, state.speed, steerAngle);
 
     // 3. Apply drift slip-angle yaw + suspension roll/hop to chassisGroup
     chassisGroup.rotation.y = THREE.MathUtils.lerp(
       chassisGroup.rotation.y,
       state.driftAngle || 0.0,
-      Math.min(1, dt * 14)
+      1.0 - Math.exp(-14.0 * clampedDt)
     );
     chassisGroup.rotation.z = THREE.MathUtils.lerp(
       chassisGroup.rotation.z,
       (state.steerInput || 0.0) * 0.09,
-      Math.min(1, dt * 12)
+      1.0 - Math.exp(-12.0 * clampedDt)
     );
     const idleBob =
       Math.abs(state.speed) > 0.005 ? Math.sin(performance.now() * 0.06) * 0.00018 : 0.0;

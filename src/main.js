@@ -26,6 +26,26 @@ import {
 async function initApp() {
   const container = document.getElementById('canvas-container');
 
+  function detectMobileOrTouchDevice() {
+    if (typeof window === 'undefined') return false;
+    const coarsePrimary = Boolean(
+      window.matchMedia && window.matchMedia('(pointer: coarse)').matches
+    );
+    const noHover = Boolean(
+      window.matchMedia && window.matchMedia('(hover: none)').matches
+    );
+    const hasTouchPoints = (navigator.maxTouchPoints || 0) > 0;
+    const isMobileUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
+      navigator.userAgent || ''
+    );
+    return coarsePrimary || isMobileUA || (hasTouchPoints && noHover);
+  }
+
+  const urlParams = new URLSearchParams(window.location.search);
+  const isScreenshotUrl = urlParams.get('screenshot') === '1';
+  const isScreenshotMode = isScreenshotUrl;
+  const isInitialMobile = detectMobileOrTouchDevice();
+
   // -------------------------------------------------------------------------
   // 1. THREE.JS SCENE, RENDERER & ACES FILMIC + UNREAL BLOOM POST-PROCESSING
   // -------------------------------------------------------------------------
@@ -41,13 +61,48 @@ async function initApp() {
   );
 
   const renderer = new THREE.WebGLRenderer({
-    antialias: true,
+    antialias: !isInitialMobile,
     powerPreference: 'high-performance',
   });
   renderer.setSize(window.innerWidth, window.innerHeight);
-  const urlParams = new URLSearchParams(window.location.search);
-  const isScreenshotUrl = urlParams.get('screenshot') === '1';
-  const isScreenshotMode = isScreenshotUrl;
+
+  let isSoftwareRenderer = false;
+  try {
+    const glCtx = renderer.getContext();
+    const dbgInfo = glCtx && glCtx.getExtension('WEBGL_debug_renderer_info');
+    const glRendererStr = dbgInfo
+      ? String(glCtx.getParameter(dbgInfo.UNMASKED_RENDERER_WEBGL) || '')
+      : '';
+    isSoftwareRenderer = /SwiftShader|llvmpipe|Software Rasterizer/i.test(glRendererStr);
+  } catch (_err) {
+    isSoftwareRenderer = false;
+  }
+
+  let userGraphicsOverride = null;
+  try {
+    const savedGfx = window.localStorage.getItem('deskRacerGraphicsQuality');
+    if (savedGfx === 'low' || savedGfx === 'med' || savedGfx === 'high') {
+      userGraphicsOverride = savedGfx;
+    }
+  } catch (_err) {
+    // Ignore restricted storage in sandboxed iframes
+  }
+
+  const urlGfxParam = (urlParams.get('gfx') || '').toLowerCase();
+  let graphicsQuality =
+    urlGfxParam === 'low' || urlGfxParam === 'med' || urlGfxParam === 'high'
+      ? urlGfxParam
+      : isScreenshotUrl
+        ? 'high'
+        : userGraphicsOverride || (isInitialMobile || isSoftwareRenderer ? 'low' : 'high');
+
+  function getTargetPixelRatio(tier) {
+    if (isScreenshotUrl) return 1.0;
+    const dpr = window.devicePixelRatio || 1.0;
+    if (tier === 'low') return Math.min(dpr, 1.25);
+    if (tier === 'med') return Math.min(dpr, 1.5);
+    return Math.min(dpr, 2.0);
+  }
 
   // Immediately initialize Welcome Button warmup state & grab keyboard focus into the iframe
   // so pressing Enter never triggers a parent-frame toolbar Reload button or flashes prematurely
@@ -68,10 +123,10 @@ async function initApp() {
     }
   }
 
-  const pixelRatio = isScreenshotUrl ? 1.0 : Math.min(window.devicePixelRatio, 2.0);
-  renderer.setPixelRatio(pixelRatio);
-  renderer.shadowMap.enabled = true;
+  renderer.setPixelRatio(getTargetPixelRatio(graphicsQuality));
+  renderer.shadowMap.enabled = graphicsQuality !== 'low';
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 0.68 + 0.08 * 1.15;
   container.appendChild(renderer.domElement);
@@ -79,7 +134,7 @@ async function initApp() {
   // Subtle 1-time PMREM studio environment so dark metallic/satin surfaces (monitor, BoYata, G915) have crisp reflections
   const pmremGenerator = new THREE.PMREMGenerator(renderer);
   scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.environmentIntensity = 0.08;
+  scene.environmentIntensity = graphicsQuality === 'low' ? 0.0 : 0.08;
 
   const composer = new EffectComposer(renderer);
   const rtSize = renderer.getDrawingBufferSize(new THREE.Vector2());
@@ -361,7 +416,11 @@ async function initApp() {
       for (const emitter of emitters) {
         const sMat = emitter && emitter.material;
         if (sMat && sMat.uniforms) {
+          sMat.depthTest = false;
           sMat.uniforms.tSceneDepth.value = readBuffer.depthTexture;
+          if (sMat.uniforms.uUseSceneDepth) {
+            sMat.uniforms.uUseSceneDepth.value = 1.0;
+          }
           sMat.uniforms.uNearClip.value = this.camera.near;
           sMat.uniforms.uFarClip.value = this.camera.far;
           sMat.uniforms.uFocus.value = this.uniforms['focus'].value;
@@ -376,6 +435,47 @@ async function initApp() {
       rendererArg.autoClear = prevAutoClear;
     }
   };
+
+  function renderDirectSparks() {
+    let anySparkVisible = Boolean(
+      microKart && microKart.sparkPoints && microKart.sparkPoints.visible
+    );
+    if (!anySparkVisible) {
+      for (const entry of remoteKarts.values()) {
+        if (entry.kart && entry.kart.sparkPoints && entry.kart.sparkPoints.visible) {
+          anySparkVisible = true;
+          break;
+        }
+      }
+    }
+    if (!anySparkVisible) return;
+
+    const emitters = [microKart.sparkPoints];
+    for (const entry of remoteKarts.values()) {
+      if (entry.kart && entry.kart.sparkPoints) {
+        emitters.push(entry.kart.sparkPoints);
+      }
+    }
+    const drawSizeVec = renderer.getDrawingBufferSize(new THREE.Vector2());
+    for (const emitter of emitters) {
+      const sMat = emitter && emitter.material;
+      if (sMat && sMat.uniforms) {
+        sMat.depthTest = true;
+        if (sMat.uniforms.uUseSceneDepth) {
+          sMat.uniforms.uUseSceneDepth.value = 0.0;
+        }
+        sMat.uniforms.uNearClip.value = camera.near;
+        sMat.uniforms.uFarClip.value = camera.far;
+        sMat.uniforms.uAperture.value = 0.0;
+        sMat.uniforms.uMaxBlur.value = 0.0;
+        sMat.uniforms.uResolution.value.set(drawSizeVec.x, drawSizeVec.y);
+      }
+    }
+    const prevAutoClear = renderer.autoClear;
+    renderer.autoClear = false;
+    renderer.render(sparkScene, camera);
+    renderer.autoClear = prevAutoClear;
+  }
 
   // Helper to free GPU geometry buffers of hidden procedural fallback groups once a GLB replaces them
   function disposeGroupGeometries(group) {
@@ -613,6 +713,10 @@ async function initApp() {
         const sMat = microKart.sparkPoints.material;
         const prevDepthTex = sMat.uniforms.tSceneDepth.value;
         sMat.uniforms.tSceneDepth.value = composer.renderTarget2.depthTexture;
+        if (sMat.uniforms.uUseSceneDepth) {
+          sMat.uniforms.uUseSceneDepth.value =
+            composer.renderTarget2.depthTexture && graphicsQuality === 'high' ? 1.0 : 0.0;
+        }
         sMat.uniforms.uNearClip.value = camera.near;
         sMat.uniforms.uFarClip.value = camera.far;
         sMat.uniforms.uFocus.value = 0.12;
@@ -773,7 +877,9 @@ async function initApp() {
       }
       diorama.root.visible = false;
       disposeGroupGeometries(diorama.root);
+      glbScene.userData._isStaticPropRoot = true;
       glbContainerGroup.add(glbScene);
+      applyStaticMaterialTierToObject(glbScene, graphicsQuality);
     });
     tryLoadGlbAsset('track_coaster.glb', 'track', (glbScene) => {
       if (coaster.calibrateTrackCoasterGlb) {
@@ -822,7 +928,9 @@ async function initApp() {
       });
       roomEnv.proceduralRoomGroup.visible = false;
       disposeGroupGeometries(roomEnv.proceduralRoomGroup);
+      glbScene.userData._isStaticPropRoot = true;
       glbContainerGroup.add(glbScene);
+      applyStaticMaterialTierToObject(glbScene, graphicsQuality);
       sync1PRoomAndCurtainVisibility(activeCameraMode);
     });
   }
@@ -960,9 +1068,18 @@ async function initApp() {
   // Initialize 1P room & curtain visibility for default Mode 1
   sync1PRoomAndCurtainVisibility(activeCameraMode);
 
+  let forceHudRender = true;
+  let lastHudUpdateMs = 0;
+  let prevHudLapCount = -1;
+  let prevHudRaceFinished = false;
+  let fpsMonitorElapsed = 0.0;
+  let fpsMonitorFrames = 0;
+  let fpsDowngradeCooldownUntil = 0;
+
   function setCameraMode(rawMode) {
     const mode = rawMode === 6 ? 4 : rawMode;
     activeCameraMode = mode;
+    forceHudRender = true;
     sync1PRoomAndCurtainVisibility(mode);
     syncKartScaleForCamera(mode);
     if (microKart.setCockpitRoadOnly) {
@@ -2161,7 +2278,9 @@ async function initApp() {
     }
   }
 
-  function updateRemoteKarts(dt) {
+  let lastNameTagScaleMs = 0;
+
+  function updateRemoteKarts(dt, updateNameTagsNow = true) {
     if (!multiplayer.isActiveRoom()) return;
     const clampedDt = Math.min(dt, 0.05);
     const posAlpha = 1.0 - Math.exp(-clampedDt * 22.0);
@@ -2203,7 +2322,9 @@ async function initApp() {
       }
       entry.kart.updateWheels(clampedDt, entry.state.speed, entry.state.steerAngle);
       entry.kart.updateKartVisuals(clampedDt, entry.state);
-      entry.kart.updateNameTagScale(camera.position);
+      if (updateNameTagsNow) {
+        entry.kart.updateNameTagScale(camera.position);
+      }
     }
   }
 
@@ -2718,20 +2839,220 @@ async function initApp() {
   const elMobileTiltDot = document.getElementById('mobile-tilt-dot');
   const elMobileSteerFallbackMsg = document.getElementById('mobile-steer-fallback-msg');
   const btnHudMenu = document.getElementById('btn-hud-menu');
+  const btnHudGraphics = document.getElementById('btn-hud-graphics');
+  const elHudGraphicsStatus = document.getElementById('hud-graphics-status');
+  const btnWelcomeGraphicsToggle = document.getElementById('btn-welcome-graphics-toggle');
+  const elWelcomeGraphicsStatus = document.getElementById('welcome-graphics-status');
 
-  function detectMobileOrTouchDevice() {
-    if (typeof window === 'undefined') return false;
-    const coarsePrimary = Boolean(
-      window.matchMedia && window.matchMedia('(pointer: coarse)').matches
+  // Cached static prop material conversions (LOW converts static MeshStandardMaterials -> MeshLambertMaterial;
+  // MED / HIGH restores exact original MeshStandardMaterials on the fly)
+  const meshOrigMaterialMap = new WeakMap();
+  const lambertCloneCache = new WeakMap();
+  const customShaderPbrCache = new WeakMap();
+
+  function isProtectedDynamicMaterial(mat) {
+    if (!mat) return true;
+    const matName = (mat.name || '').toLowerCase();
+    if (
+      matName.includes('monitor') ||
+      matName.includes('lampwarmdiffuser') ||
+      matName.includes('goldenhourwindow') ||
+      matName.includes('keycap_legend') ||
+      matName.includes('switch_housing') ||
+      matName.includes('blueled') ||
+      matName.includes('filament') ||
+      matName.includes('whiteoled')
+    ) {
+      return true;
+    }
+    return Boolean(mat.emissiveIntensity && mat.emissiveIntensity > 0.6);
+  }
+
+  function optimizeSingleStaticMaterial(mat, tier) {
+    if (!mat || !mat.isMaterial || mat.isShaderMaterial || mat.isMeshBasicMaterial) {
+      return mat;
+    }
+    if (isProtectedDynamicMaterial(mat)) {
+      return mat;
+    }
+
+    const origMat = mat.userData && mat.userData._origPbrMat ? mat.userData._origPbrMat : mat;
+
+    if (!origMat.isMeshStandardMaterial) {
+      return origMat;
+    }
+
+    // Materials with custom shader hooks (like room south wall glow or under-track glow) keep
+    // their Shader hook cleanly and drop expensive GGX roughness/metalness/envMap in LOW.
+    const hasCustomCompileHook =
+      typeof origMat.onBeforeCompile === 'function' &&
+      origMat.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile;
+
+    if (hasCustomCompileHook) {
+      if (!customShaderPbrCache.has(origMat)) {
+        customShaderPbrCache.set(origMat, {
+          roughness: origMat.roughness,
+          metalness: origMat.metalness,
+          envMapIntensity: origMat.envMapIntensity,
+        });
+      }
+      const saved = customShaderPbrCache.get(origMat);
+      if (tier === 'low') {
+        origMat.roughness = 1.0;
+        origMat.metalness = 0.0;
+        origMat.envMapIntensity = 0.0;
+      } else {
+        origMat.roughness = saved.roughness;
+        origMat.metalness = saved.metalness;
+        origMat.envMapIntensity = saved.envMapIntensity;
+      }
+      return origMat;
+    }
+
+    if (tier !== 'low') {
+      return origMat;
+    }
+
+    let lambert = lambertCloneCache.get(origMat);
+    if (!lambert) {
+      lambert = new THREE.MeshLambertMaterial({
+        name: origMat.name,
+        color: origMat.color ? origMat.color.clone() : new THREE.Color(0xffffff),
+        map: origMat.map || null,
+        emissive: origMat.emissive ? origMat.emissive.clone() : new THREE.Color(0x000000),
+        emissiveMap: origMat.emissiveMap || null,
+        emissiveIntensity: origMat.emissiveIntensity ?? 1.0,
+        transparent: Boolean(origMat.transparent),
+        opacity: origMat.opacity ?? 1.0,
+        alphaTest: origMat.alphaTest ?? 0.0,
+        side: origMat.side ?? THREE.FrontSide,
+        vertexColors: Boolean(origMat.vertexColors),
+        fog: origMat.fog !== false,
+        polygonOffset: Boolean(origMat.polygonOffset),
+        polygonOffsetFactor: origMat.polygonOffsetFactor ?? 0,
+        polygonOffsetUnits: origMat.polygonOffsetUnits ?? 0,
+        depthWrite: origMat.depthWrite !== false,
+        depthTest: origMat.depthTest !== false,
+      });
+      lambert.userData = lambert.userData || {};
+      lambert.userData._origPbrMat = origMat;
+      lambertCloneCache.set(origMat, lambert);
+    }
+    return lambert;
+  }
+
+  function applyStaticMaterialTierToObject(rootObj, tier) {
+    if (!rootObj) return;
+    rootObj.traverse((child) => {
+      if (!child.isMesh || !child.material) return;
+      if (!meshOrigMaterialMap.has(child)) {
+        meshOrigMaterialMap.set(
+          child,
+          Array.isArray(child.material) ? child.material.slice() : child.material
+        );
+      }
+      const orig = meshOrigMaterialMap.get(child);
+      if (Array.isArray(orig)) {
+        child.material = orig.map((m) => optimizeSingleStaticMaterial(m, tier));
+      } else {
+        child.material = optimizeSingleStaticMaterial(orig, tier);
+      }
+    });
+  }
+
+  function applyAllStaticMaterials(tier) {
+    applyStaticMaterialTierToObject(diorama.root, tier);
+    applyStaticMaterialTierToObject(roomEnv.roomRoot, tier);
+    for (const child of glbContainerGroup.children) {
+      if (child.userData && child.userData._isStaticPropRoot) {
+        applyStaticMaterialTierToObject(child, tier);
+      }
+    }
+  }
+
+  function syncGraphicsQualityUI(tier) {
+    const label = tier.toUpperCase();
+    document.body.classList.toggle('gfx-low', tier === 'low');
+    document.body.classList.toggle('gfx-med', tier === 'med');
+    document.body.classList.toggle('gfx-high', tier === 'high');
+    if (btnHudGraphics) {
+      btnHudGraphics.setAttribute('data-quality', tier);
+      btnHudGraphics.title = `Graphics Quality: ${label} (Click to Cycle)`;
+    }
+    if (elHudGraphicsStatus) {
+      elHudGraphicsStatus.textContent = label;
+    }
+    if (btnWelcomeGraphicsToggle) {
+      btnWelcomeGraphicsToggle.setAttribute('data-quality', tier);
+    }
+    if (elWelcomeGraphicsStatus) {
+      elWelcomeGraphicsStatus.textContent = label;
+    }
+  }
+
+  function getHudThrottleMs() {
+    if (graphicsQuality === 'low') return 55; // ~18 Hz DOM/minimap updates on mobile/low
+    if (graphicsQuality === 'med') return 33; // ~30 Hz
+    return 0; // Full frame-rate updates on High desktop
+  }
+
+  function resizeRendererAndComposer() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setPixelRatio(getTargetPixelRatio(graphicsQuality));
+    renderer.setSize(w, h);
+    composer.setSize(w, h);
+    const newDrawSize = renderer.getDrawingBufferSize(new THREE.Vector2());
+    fxaaPass.material.uniforms['resolution'].value.set(
+      1.0 / Math.max(1, newDrawSize.x),
+      1.0 / Math.max(1, newDrawSize.y)
     );
-    const noHover = Boolean(
-      window.matchMedia && window.matchMedia('(hover: none)').matches
-    );
-    const hasTouchPoints = (navigator.maxTouchPoints || 0) > 0;
-    const isMobileUA = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(
-      navigator.userAgent || ''
-    );
-    return coarsePrimary || isMobileUA || (hasTouchPoints && noHover);
+  }
+
+  function applyGraphicsQuality(rawTier, persist = false) {
+    const tier =
+      rawTier === 'low' || rawTier === 'med' || rawTier === 'high' ? rawTier : 'high';
+    graphicsQuality = tier;
+    if (persist) {
+      userGraphicsOverride = tier;
+      try {
+        window.localStorage.setItem('deskRacerGraphicsQuality', tier);
+      } catch (_err) {
+        // Ignore restricted storage
+      }
+    }
+
+    resizeRendererAndComposer();
+
+    const useShadows = tier !== 'low';
+    renderer.shadowMap.enabled = useShadows;
+    renderer.shadowMap.autoUpdate = false;
+    if (useShadows && atmosphere.requestShadowMapUpdate) {
+      atmosphere.requestShadowMapUpdate();
+    }
+
+    if (atmosphere.lampGlowPoint) {
+      atmosphere.lampGlowPoint.visible = tier !== 'low';
+    }
+    const baseSun = settings.sunIntensity ?? 0.0;
+    scene.environmentIntensity =
+      tier === 'low'
+        ? 0.0
+        : tier === 'med'
+          ? 0.06 + 0.45 * baseSun
+          : 0.08 + 0.55 * baseSun;
+
+    applyAllStaticMaterials(tier);
+    syncGraphicsQualityUI(tier);
+    forceHudRender = true;
+  }
+
+  function cycleGraphicsQuality() {
+    const nextTier =
+      graphicsQuality === 'low' ? 'med' : graphicsQuality === 'med' ? 'high' : 'low';
+    applyGraphicsQuality(nextTier, true);
   }
 
   let hasSeenTouchInput = false;
@@ -3406,6 +3727,25 @@ async function initApp() {
     });
   }
 
+  if (btnHudGraphics) {
+    btnHudGraphics.addEventListener('click', (e) => {
+      e.stopPropagation();
+      cycleGraphicsQuality();
+      btnHudGraphics.blur();
+    });
+  }
+
+  if (btnWelcomeGraphicsToggle) {
+    btnWelcomeGraphicsToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      cycleGraphicsQuality();
+      btnWelcomeGraphicsToggle.blur();
+    });
+  }
+
+  // Apply initial Graphics Quality Preset (Mobile defaults to LOW, Desktop defaults to HIGH)
+  applyGraphicsQuality(graphicsQuality, false);
+
   function ensureCircuitAndAudioReady() {
     if (audioSynth.setEnabled && !audioSynth.isEnabled?.()) {
       const on = audioSynth.setEnabled(true);
@@ -3978,19 +4318,7 @@ async function initApp() {
   // -------------------------------------------------------------------------
   // 7. WINDOW RESIZE & 60FPS ANIMATION LOOP
   // -------------------------------------------------------------------------
-  window.addEventListener('resize', () => {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    camera.aspect = w / h;
-    camera.updateProjectionMatrix();
-    renderer.setSize(w, h);
-    composer.setSize(w, h);
-    const newDrawSize = renderer.getDrawingBufferSize(new THREE.Vector2());
-    fxaaPass.material.uniforms['resolution'].value.set(
-      1.0 / newDrawSize.x,
-      1.0 / newDrawSize.y
-    );
-  });
+  window.addEventListener('resize', resizeRendererAndComposer);
 
   const clock = new THREE.Clock();
   let currentFocusDistance = activeCameraMode === 7 ? 1.85 : activeCameraMode === 8 ? 0.42 : 0.12;
@@ -4054,15 +4382,44 @@ async function initApp() {
   }
 
   function animate() {
-    const dt = isScreenshotMode ? 1 / 60 : clock.getDelta();
+    const nowMs = performance.now();
+    const rawDt = isScreenshotMode ? 1 / 60 : clock.getDelta();
+    const dt = Math.min(Math.max(rawDt, 0.0), 0.05);
     const elapsedTime =
       (isScreenshotMode ? screenshotFrameCounter / 60 : clock.getElapsedTime()) +
       requestedTimeOffset;
 
+    // Automatic low-FPS downgrade guard if no manual quality preset was selected
+    if (
+      userGraphicsOverride === null &&
+      !isScreenshotMode &&
+      !document.hidden &&
+      isCircuitReady &&
+      graphicsQuality !== 'low' &&
+      nowMs >= fpsDowngradeCooldownUntil &&
+      elWelcomeOverlay &&
+      elWelcomeOverlay.classList.contains('hidden')
+    ) {
+      fpsMonitorElapsed += rawDt;
+      fpsMonitorFrames += 1;
+      if (fpsMonitorElapsed >= 2.2 && fpsMonitorFrames >= 10) {
+        const avgFps = fpsMonitorFrames / fpsMonitorElapsed;
+        fpsMonitorElapsed = 0.0;
+        fpsMonitorFrames = 0;
+        if (avgFps < 34.0) {
+          fpsDowngradeCooldownUntil = nowMs + 2500;
+          applyGraphicsQuality(graphicsQuality === 'high' ? 'med' : 'low', false);
+        }
+      }
+    } else {
+      fpsMonitorElapsed = 0.0;
+      fpsMonitorFrames = 0;
+    }
+
     // 0. Step Formula 1 5-Light Start Countdown if active
     stepF1StartCountdown(isScreenshotMode ? 0.0 : dt);
 
-    // 1. Step 60FPS Rapier3D + Banked Coaster Spline Physics
+    // 1. Step Fixed-Substep Rapier3D + Banked Coaster Spline Physics
     const st = physics.stepPhysics(dt);
 
     // 2. Sync 1:87 Micro-Kart Transform, Wheels, Helmeted Driver & Drift Sparks
@@ -4072,9 +4429,15 @@ async function initApp() {
     microKart.updateKartVisuals(dt, st);
 
     // 2b. Real-Time 2-to-6 Player Host-Authoritative State Broadcast & Remote Karts Interpolation
+    const hudIntervalMs = getHudThrottleMs();
+    const shouldRefreshNameTags =
+      hudIntervalMs <= 0 || nowMs - lastNameTagScaleMs >= hudIntervalMs;
+    if (shouldRefreshNameTags) {
+      lastNameTagScaleMs = nowMs;
+    }
     if (multiplayer.isActiveRoom()) {
       multiplayer.syncLocalCarState(st);
-      updateRemoteKarts(dt);
+      updateRemoteKarts(dt, shouldRefreshNameTags);
     }
 
     // 3. Update Warm Night-Time Lamp Key Lighting, Under-Track Orange/Purple/Blue LEDs & #1E6BFF Mic Aura
@@ -4086,15 +4449,11 @@ async function initApp() {
     // 4. Update Camera (Chase / Visor POV / Diorama / Helicopter / Inspector / Course Pan / Room Panorama / Gemini 4 Dresser / Keyboard Heli)
     updateCamera(dt, elapsedTime, st);
 
-    // 4b. Dynamically Autofocus Depth of Field (BokehPass)
-    // Uses exact view-space Z projection ((P - camera.position) ·
-    // cameraForward) so BokehPass's `rawFactor = focus + viewZ` is 0.0000 on
-    // the focused target even when off-center in the frame! By default
-    // (`!settings.dofFocusNearest`), Mode 3 and all racing/panoramic views lock
-    // focus directly onto the car; when `#chk-dof-nearest` is checked, locks
-    // onto whichever visible object in the frame is closest to the camera.
-    camera.getWorldDirection(_dofCamDir);
-    _dofKartPos.copy(st.position).addScaledVector(st.normal, 0.0030);
+    const useComposerPipeline = graphicsQuality === 'high';
+    if (useComposerPipeline) {
+      // 4b. Dynamically Autofocus Depth of Field (BokehPass) on HIGH Desktop Preset
+      camera.getWorldDirection(_dofCamDir);
+      _dofKartPos.copy(st.position).addScaledVector(st.normal, 0.0030);
     const kartViewDepth = computeExactViewDepth(_dofKartPos);
     const safeKartDepth = THREE.MathUtils.clamp(
         kartViewDepth > camera.near + 0.002 ?
@@ -4123,37 +4482,72 @@ async function initApp() {
       // view-space depth!
       targetFocusDist = safeKartDepth;
     }
-    currentFocusDistance = isScreenshotMode ?
-        targetFocusDist :
-        THREE.MathUtils.lerp(currentFocusDistance, targetFocusDist, 0.38);
+      const focusAlpha = isScreenshotMode ? 1.0 : 1.0 - Math.exp(-16.0 * dt);
+      currentFocusDistance = THREE.MathUtils.lerp(
+          currentFocusDistance, targetFocusDist, focusAlpha);
 
-    const urlDofParam = urlParams.get('dof');
-    const dofScale =
-      urlDofParam !== null ? parseFloat(urlDofParam) : (settings.dofStrength ?? 0.35);
-    const isRoomCam = activeCameraMode === 5 || activeCameraMode === 7 || activeCameraMode === 8;
-    const is1PCam = activeCameraMode === 1 || activeCameraMode === 2;
-    const isCineDofCam =
-      activeCameraMode === 3 ||
-      activeCameraMode === 4 ||
-      activeCameraMode === 6 ||
-      activeCameraMode === 9;
-    const activeDofScale = dofScale > 0.01 && !isRoomCam ? dofScale : 0.0;
-    bokehPass.enabled = true;
-    if (bokehPass.uniforms) {
-      bokehPass.uniforms['focus'].value = currentFocusDistance;
-      bokehPass.uniforms['aperture'].value = isRoomCam ? 0.0 :
-          is1PCam      ? 0.0042 * activeDofScale :
-          isCineDofCam ? 0.018 * activeDofScale :
-                         0.008 * activeDofScale;
-      bokehPass.uniforms['maxblur'].value = isRoomCam ? 0.0 :
-          is1PCam      ? 0.0032 * Math.min(1.5, activeDofScale) :
-          isCineDofCam ? Math.min(0.0072, 0.0042 * activeDofScale) :
-                         0.0042 * activeDofScale;
+      const urlDofParam = urlParams.get('dof');
+      const dofScale =
+        urlDofParam !== null ? parseFloat(urlDofParam) : (settings.dofStrength ?? 0.35);
+      const isRoomCam = activeCameraMode === 5 || activeCameraMode === 7 || activeCameraMode === 8;
+      const is1PCam = activeCameraMode === 1 || activeCameraMode === 2;
+      const isCineDofCam =
+        activeCameraMode === 3 ||
+        activeCameraMode === 4 ||
+        activeCameraMode === 6 ||
+        activeCameraMode === 9;
+      const activeDofScale = dofScale > 0.01 && !isRoomCam ? dofScale : 0.0;
+      bokehPass.enabled = true;
+      if (bokehPass.uniforms) {
+        bokehPass.uniforms['focus'].value = currentFocusDistance;
+        bokehPass.uniforms['aperture'].value = isRoomCam ? 0.0 :
+            is1PCam      ? 0.0042 * activeDofScale :
+            isCineDofCam ? 0.018 * activeDofScale :
+                           0.008 * activeDofScale;
+        bokehPass.uniforms['maxblur'].value = isRoomCam ? 0.0 :
+            is1PCam      ? 0.0032 * Math.min(1.5, activeDofScale) :
+            isCineDofCam ? Math.min(0.0072, 0.0042 * activeDofScale) :
+                           0.0042 * activeDofScale;
+      }
     }
 
-    // 5. Update WebAudio Synth & HUD
+    // 5. Update WebAudio Synth & Throttled HUD (15-20 Hz on LOW/Mobile, Full on HIGH)
     audioSynth.update(st);
-    updateHUD(st);
+    const lapOrFinishChanged =
+      st.lapCount !== prevHudLapCount ||
+      Boolean(st.raceFinished) !== prevHudRaceFinished;
+    if (
+      forceHudRender ||
+      lapOrFinishChanged ||
+      hudIntervalMs <= 0 ||
+      nowMs - lastHudUpdateMs >= hudIntervalMs
+    ) {
+      forceHudRender = false;
+      lastHudUpdateMs = nowMs;
+      prevHudLapCount = st.lapCount;
+      prevHudRaceFinished = Boolean(st.raceFinished);
+      updateHUD(st);
+    }
+
+    const renderSceneNow = () => {
+      renderer.info.autoReset = false;
+      renderer.info.reset();
+      if (useComposerPipeline) {
+        composer.render();
+      } else {
+        renderer.setRenderTarget(null);
+        renderer.autoClear = true;
+        renderer.render(scene, camera);
+        renderDirectSparks();
+      }
+      window.__deskRacerStats = {
+        calls: renderer.info.render.calls,
+        triangles: renderer.info.render.triangles,
+        geometries: renderer.info.memory.geometries,
+        textures: renderer.info.memory.textures,
+        quality: graphicsQuality,
+      };
+    };
 
     if (isScreenshotMode) {
       if (window.__deskRacerFontsReady === undefined) {
@@ -4192,15 +4586,7 @@ async function initApp() {
         return;
       }
 
-      renderer.info.autoReset = false;
-      renderer.info.reset();
-      composer.render();
-      window.__deskRacerStats = {
-        calls: renderer.info.render.calls,
-        triangles: renderer.info.render.triangles,
-        geometries: renderer.info.memory.geometries,
-        textures: renderer.info.memory.textures,
-      };
+      renderSceneNow();
       screenshotFrameCounter++;
       if (screenshotFrameCounter >= 2 || elapsedMs >= 20000) {
         document.body.id = 'screenshot-ready';
@@ -4210,16 +4596,8 @@ async function initApp() {
       return;
     }
 
-    // 6. Render with ACES Filmic Tone Mapping + Zero-Geometry-Pass BokehPass + UnrealBloomPass
-    renderer.info.autoReset = false;
-    renderer.info.reset();
-    composer.render();
-    window.__deskRacerStats = {
-      calls: renderer.info.render.calls,
-      triangles: renderer.info.render.triangles,
-      geometries: renderer.info.memory.geometries,
-      textures: renderer.info.memory.textures,
-    };
+    // 6. Render Active Quality Pipeline (HIGH = ACES Filmic Composer + Bokeh + Bloom + FXAA, LOW/MED = Direct Render)
+    renderSceneNow();
 
     requestAnimationFrame(animate);
   }

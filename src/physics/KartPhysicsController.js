@@ -584,10 +584,9 @@ export async function createKartPhysicsController(splineData, manifest, roadGeo)
   }
 
   // -------------------------------------------------------------------------
-  // 60FPS PHYSICS STEP
+  // 60FPS FIXED-SUBSTEP PHYSICS STEP (Consistent across 30 FPS & 60 FPS)
   // -------------------------------------------------------------------------
-  function stepPhysics(dt) {
-    const clampedDt = Math.min(dt, 0.05);
+  function stepPhysicsSubstep(clampedDt) {
     const frame = sampleTrackAtArcLength(state.s);
     state.activeKeysStr = computeActiveKeysStr();
     state.signedCurvature = frame.signedCurvature;
@@ -1139,6 +1138,20 @@ export async function createKartPhysicsController(splineData, manifest, roadGeo)
       if (state.hopHeight <= 0) {
         state.hopHeight = 0;
         state.hopVel = 0;
+      }
+    }
+  }
+
+  function stepPhysics(dt) {
+    const frameDt = Math.min(Math.max(Number.isFinite(dt) ? dt : 0, 0), 0.05);
+    if (frameDt <= 0) {
+      stepPhysicsSubstep(0);
+    } else {
+      const MAX_SUBSTEP = 1 / 60;
+      const steps = Math.max(1, Math.ceil(frameDt / MAX_SUBSTEP - 1e-4));
+      const subDt = frameDt / steps;
+      for (let i = 0; i < steps; i++) {
+        stepPhysicsSubstep(subDt);
       }
     }
 
