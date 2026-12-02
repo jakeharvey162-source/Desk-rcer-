@@ -9,6 +9,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 import { buildProceduralDeskDiorama } from './scene/DeskDioramaBuilder.js';
 import { buildCoasterTrack } from './scene/CoasterTrackBuilder.js';
@@ -99,8 +100,8 @@ async function initApp() {
   function getTargetPixelRatio(tier) {
     if (isScreenshotUrl) return 1.0;
     const dpr = window.devicePixelRatio || 1.0;
-    if (tier === 'low') return Math.min(dpr, 1.25);
-    if (tier === 'med') return Math.min(dpr, 1.5);
+    if (tier === 'low') return Math.min(dpr, 1.0) * 0.85;
+    if (tier === 'med') return Math.min(dpr, 1.25);
     return Math.min(dpr, 2.0);
   }
 
@@ -436,6 +437,9 @@ async function initApp() {
     }
   };
 
+  const _sparkDrawSizeVec = new THREE.Vector2();
+  const _resizeDrawSizeVec = new THREE.Vector2();
+
   function renderDirectSparks() {
     let anySparkVisible = Boolean(
       microKart && microKart.sparkPoints && microKart.sparkPoints.visible
@@ -456,7 +460,7 @@ async function initApp() {
         emitters.push(entry.kart.sparkPoints);
       }
     }
-    const drawSizeVec = renderer.getDrawingBufferSize(new THREE.Vector2());
+    const drawSizeVec = renderer.getDrawingBufferSize(_sparkDrawSizeVec);
     for (const emitter of emitters) {
       const sMat = emitter && emitter.material;
       if (sMat && sMat.uniforms) {
@@ -513,17 +517,18 @@ async function initApp() {
 
   function sync1PRoomAndCurtainVisibility(mode) {
     const is1P = mode === 1 || mode === 2;
+    const hideClutterForLow = graphicsQuality === 'low';
     for (const node of highPolyRoomFurnitureNodes) {
-      node.visible = true;
+      node.visible = !hideClutterForLow;
     }
     if (roomEnv.roomContactAoGroup) {
-      roomEnv.roomContactAoGroup.visible = true;
+      roomEnv.roomContactAoGroup.visible = !hideClutterForLow;
     }
     if (roomEnv.edisonPointLight) {
-      roomEnv.edisonPointLight.visible = true;
+      roomEnv.edisonPointLight.visible = !hideClutterForLow;
     }
     if (atmosphere.godRayCurtainGroup) {
-      atmosphere.godRayCurtainGroup.visible = !is1P;
+      atmosphere.godRayCurtainGroup.visible = !is1P && !hideClutterForLow;
     }
   }
 
@@ -867,6 +872,9 @@ async function initApp() {
     loadFromCandidateIndex(0);
   }
 
+  let deskGlbRoot = null;
+  let roomGlbRoot = null;
+
   function checkAndLoadGlbModels() {
     tryLoadGlbAsset('desk_props.glb', 'desk', (glbScene) => {
       if (diorama.calibrateDeskPropsGlb) {
@@ -876,10 +884,18 @@ async function initApp() {
         diorama.updateLightingMaterials(settings.sunIntensity ?? 0.0, settings.lampIntensity ?? 1.15);
       }
       diorama.root.visible = false;
+      if (typeof restoreLowMergedStaticMeshes === 'function') {
+        restoreLowMergedStaticMeshes();
+      }
       disposeGroupGeometries(diorama.root);
       glbScene.userData._isStaticPropRoot = true;
+      glbScene.userData._isDeskStaticPropRoot = true;
+      deskGlbRoot = glbScene;
       glbContainerGroup.add(glbScene);
       applyStaticMaterialTierToObject(glbScene, graphicsQuality);
+      if (typeof syncLowStaticSceneOptimizations === 'function') {
+        syncLowStaticSceneOptimizations(graphicsQuality);
+      }
     });
     tryLoadGlbAsset('track_coaster.glb', 'track', (glbScene) => {
       if (coaster.calibrateTrackCoasterGlb) {
@@ -929,9 +945,14 @@ async function initApp() {
       roomEnv.proceduralRoomGroup.visible = false;
       disposeGroupGeometries(roomEnv.proceduralRoomGroup);
       glbScene.userData._isStaticPropRoot = true;
+      glbScene.userData._isRoomPropRoot = true;
+      roomGlbRoot = glbScene;
       glbContainerGroup.add(glbScene);
       applyStaticMaterialTierToObject(glbScene, graphicsQuality);
       sync1PRoomAndCurtainVisibility(activeCameraMode);
+      if (typeof syncLowStaticSceneOptimizations === 'function') {
+        syncLowStaticSceneOptimizations(graphicsQuality);
+      }
     });
   }
 
@@ -1076,6 +1097,42 @@ async function initApp() {
   let fpsMonitorFrames = 0;
   let fpsDowngradeCooldownUntil = 0;
 
+  function snapChaseCameraToKart() {
+    const st = physics.state;
+    _camTargetForward
+      .copy(st.tangent)
+      .applyAxisAngle(st.normal, (st.headingYaw || 0.0) * 0.40)
+      .normalize();
+    camForward.copy(_camTargetForward);
+
+    if (activeCameraMode === 2) {
+      camCurrentPos
+        .copy(st.position)
+        .addScaledVector(camForward, 0.0022)
+        .addScaledVector(st.normal, 0.0034 + (st.hopHeight || 0.0) * 0.38);
+      camCurrentLookAt
+        .copy(st.position)
+        .addScaledVector(camForward, 0.032)
+        .addScaledVector(st.normal, 0.0026);
+      camCurrentUp.copy(st.normal).normalize();
+    } else {
+      camCurrentPos
+        .copy(st.position)
+        .addScaledVector(camForward, -0.0154)
+        .addScaledVector(st.normal, 0.0074 + (st.hopHeight || 0.0) * 0.38);
+      camCurrentLookAt
+        .copy(st.position)
+        .addScaledVector(camForward, 0.024)
+        .addScaledVector(st.normal, 0.0030 + (st.hopHeight || 0.0) * 0.22);
+      camCurrentUp.set(0, 0.58, 0).addScaledVector(st.normal, 0.42).normalize();
+    }
+    if (activeCameraMode === 1 || activeCameraMode === 2) {
+      camera.up.copy(camCurrentUp);
+      camera.position.copy(camCurrentPos);
+      camera.lookAt(camCurrentLookAt);
+    }
+  }
+
   function setCameraMode(rawMode) {
     const mode = rawMode === 6 ? 4 : rawMode;
     activeCameraMode = mode;
@@ -1122,7 +1179,10 @@ async function initApp() {
     if (hudSpeedoGauge) hudSpeedoGauge.classList.toggle('hidden', hideRacingHud);
     if (hudLapWidget) hudLapWidget.classList.toggle('hidden', hideRacingHud);
 
-    if (mode === 4) {
+    if (mode === 1 || mode === 2) {
+      orbitControls.enabled = false;
+      snapChaseCameraToKart();
+    } else if (mode === 4) {
       // Mode 4: Helicopter Cam (Obstacle-Free Keyboard Heli 2 — Kart-Locked Aerial Heli in 100% obstacle-free front-upper airspace)
       orbitControls.enabled = false;
       camCurrentPos.set(0.08, 0.255, 0.305);
@@ -1385,36 +1445,36 @@ async function initApp() {
     }
 
     if (activeCameraMode === 1) {
-      // 1:150 N-Scale Low Chase Cam (0.38x kart scale, slightly less zoomed in at 15.4mm behind, 7.4mm above,
-      // looking 24mm ahead and 3.0mm up with 41.5° FOV)
+      // 1:150 N-Scale Low Chase Cam with frame-rate-independent exponential damping (1 - exp(-12 * dt))
       _camDesiredPos
         .copy(st.position)
         .addScaledVector(camForward, -0.0154)
         .addScaledVector(st.normal, 0.0074 + st.hopHeight * 0.38);
-      if (shakeRight !== 0.0 || shakeUp !== 0.0) {
-        _camDesiredPos
-          .addScaledVector(st.right, shakeRight)
-          .addScaledVector(st.normal, shakeUp);
-      }
 
       _camDesiredLook
         .copy(st.position)
         .addScaledVector(camForward, 0.024)
         .addScaledVector(st.normal, 0.0030 + st.hopHeight * 0.22);
 
-      const smoothUp = isScreenshotMode ? 1.0 : 1.0 - Math.exp(-dt * 16.0);
+      const smoothUp = isScreenshotMode ? 1.0 : 1.0 - Math.exp(-16.0 * dt);
       _camBlendedUp
         .set(0, 0.58, 0)
         .addScaledVector(st.normal, 0.42)
         .normalize();
       camCurrentUp.lerp(_camBlendedUp, smoothUp).normalize();
 
-      camCurrentPos.copy(_camDesiredPos);
-      camCurrentLookAt.copy(_camDesiredLook);
+      const chaseDamp = isScreenshotMode ? 1.0 : 1.0 - Math.exp(-12.0 * dt);
+      camCurrentPos.lerp(_camDesiredPos, chaseDamp);
+      camCurrentLookAt.lerp(_camDesiredLook, chaseDamp);
 
       camera.up.copy(camCurrentUp);
-      camera.position.copy(_camDesiredPos);
-      camera.lookAt(_camDesiredLook);
+      camera.position.copy(camCurrentPos);
+      if (shakeRight !== 0.0 || shakeUp !== 0.0) {
+        camera.position
+          .addScaledVector(st.right, shakeRight)
+          .addScaledVector(st.normal, shakeUp);
+      }
+      camera.lookAt(camCurrentLookAt);
     } else if (activeCameraMode === 2) {
       // 1:150 N-Scale Pure Road Cockpit POV Cam (41.5° FOV, positioned at +2.2mm forward in front of the helmet visor
       // and 3.4mm above track surface, looking 32mm ahead and 2.6mm up — kart mesh hidden so only the road is visible!)
@@ -1547,6 +1607,7 @@ async function initApp() {
     btn.addEventListener('click', () => {
       const sec = Number(btn.dataset.sector);
       physics.teleportToSector(sec);
+      snapChaseCameraToKart();
     });
   });
 
@@ -2148,6 +2209,9 @@ async function initApp() {
           livery: p.livery,
           includeHeadlight: false,
         });
+        if (kart.setLowLightMode) {
+          kart.setLowLightMode(graphicsQuality === 'low');
+        }
         if (cachedKartGlbScene) {
           const cloned = cloneKartGlbScene(cachedKartGlbScene);
           if (cloned) {
@@ -2650,8 +2714,12 @@ async function initApp() {
     const btnAutoText = document.getElementById('autopilot-btn-text');
     if (btnAutoText) btnAutoText.textContent = 'Manual WASD Racing';
     physics.resetToStart();
+    snapChaseCameraToKart();
     physics.state.countdownLocked = true;
     physics.state.raceClockActive = false;
+    if (typeof restartRenderLoop === 'function') {
+      restartRenderLoop();
+    }
 
     mpCountdownState.active = false;
     f1CountdownState.active = true;
@@ -2746,9 +2814,13 @@ async function initApp() {
       resetRemoteKartsToGrid(multiplayer.getPlayers());
       physics.setAutopilot(false);
       physics.resetToStart();
+      snapChaseCameraToKart();
       physics.state.countdownLocked = true;
       physics.state.raceClockActive = false;
       multiplayer.syncLocalCarState(physics.state, true);
+      if (typeof restartRenderLoop === 'function') {
+        restartRenderLoop();
+      }
 
       if (multiplayer.isHost()) {
         mpCountdownState.active = true;
@@ -2970,6 +3042,182 @@ async function initApp() {
     }
   }
 
+  const lowMergedStaticGroup = new THREE.Group();
+  lowMergedStaticGroup.name = 'MergedLowStaticDeskProps';
+  lowMergedStaticGroup.visible = false;
+  scene.add(lowMergedStaticGroup);
+
+  const lowMergedHiddenMeshes = [];
+  let lowMergedMeshInstance = null;
+
+  function isHierarchyVisibleWithin(obj, stopRoot) {
+    let cur = obj;
+    while (cur) {
+      if (!cur.visible) return false;
+      if (cur === stopRoot) break;
+      cur = cur.parent;
+    }
+    return true;
+  }
+
+  function normalizeGeometryForMerge(origGeo, worldMat) {
+    if (!origGeo || !origGeo.attributes || !origGeo.attributes.position) return null;
+    const src = origGeo.index ? origGeo.toNonIndexed() : origGeo.clone();
+    src.applyMatrix4(worldMat);
+    if (!src.attributes.normal) {
+      src.computeVertexNormals();
+    }
+    const posAttr = src.attributes.position;
+    const vertCount = posAttr ? posAttr.count : 0;
+    if (vertCount <= 0) {
+      src.dispose();
+      return null;
+    }
+
+    const posOut = new Float32Array(vertCount * 3);
+    for (let i = 0; i < vertCount; i++) {
+      posOut[i * 3] = posAttr.getX(i);
+      posOut[i * 3 + 1] = posAttr.getY(i);
+      posOut[i * 3 + 2] = posAttr.getZ(i);
+    }
+
+    const normAttr = src.attributes.normal;
+    const normOut = new Float32Array(vertCount * 3);
+    if (normAttr) {
+      for (let i = 0; i < vertCount; i++) {
+        normOut[i * 3] = normAttr.getX(i);
+        normOut[i * 3 + 1] = normAttr.getY(i);
+        normOut[i * 3 + 2] = normAttr.getZ(i);
+      }
+    }
+
+    const uvAttr = src.attributes.uv;
+    const uvOut = new Float32Array(vertCount * 2);
+    if (uvAttr) {
+      for (let i = 0; i < vertCount; i++) {
+        uvOut[i * 2] = uvAttr.getX(i);
+        uvOut[i * 2 + 1] = uvAttr.getY(i);
+      }
+    }
+
+    src.dispose();
+
+    const cleanGeo = new THREE.BufferGeometry();
+    cleanGeo.setAttribute('position', new THREE.BufferAttribute(posOut, 3));
+    cleanGeo.setAttribute('normal', new THREE.BufferAttribute(normOut, 3));
+    cleanGeo.setAttribute('uv', new THREE.BufferAttribute(uvOut, 2));
+    return cleanGeo;
+  }
+
+  function restoreLowMergedStaticMeshes() {
+    while (lowMergedHiddenMeshes.length > 0) {
+      const m = lowMergedHiddenMeshes.pop();
+      if (m) m.visible = true;
+    }
+    if (lowMergedMeshInstance) {
+      lowMergedStaticGroup.remove(lowMergedMeshInstance);
+      if (lowMergedMeshInstance.geometry) {
+        lowMergedMeshInstance.geometry.dispose();
+      }
+      lowMergedMeshInstance = null;
+    }
+    lowMergedStaticGroup.visible = false;
+  }
+
+  function rebuildLowMergedStaticDesk() {
+    restoreLowMergedStaticMeshes();
+    if (graphicsQuality !== 'low') return;
+
+    const targetRoot = deskGlbRoot || (diorama.root && diorama.root.visible ? diorama.root : null);
+    if (!targetRoot) return;
+
+    targetRoot.updateMatrixWorld(true);
+    const materialBuckets = new Map();
+
+    targetRoot.traverse((child) => {
+      if (!child.isMesh || child.isInstancedMesh || !child.geometry || !child.material) return;
+      if (!isHierarchyVisibleWithin(child, targetRoot)) return;
+      const origMat = meshOrigMaterialMap.get(child) || child.material;
+      if (Array.isArray(origMat)) return;
+      if (!origMat || origMat.isShaderMaterial || origMat.isMeshBasicMaterial) return;
+      if (origMat.vertexColors || isProtectedDynamicMaterial(origMat)) return;
+      if (
+        typeof origMat.onBeforeCompile === 'function' &&
+        origMat.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile
+      ) {
+        return;
+      }
+
+      const normGeo = normalizeGeometryForMerge(child.geometry, child.matrixWorld);
+      if (!normGeo) return;
+
+      const lowMat = optimizeSingleStaticMaterial(origMat, 'low');
+      let bucket = materialBuckets.get(lowMat);
+      if (!bucket) {
+        bucket = [];
+        materialBuckets.set(lowMat, bucket);
+      }
+      bucket.push(normGeo);
+      child.visible = false;
+      lowMergedHiddenMeshes.push(child);
+    });
+
+    if (materialBuckets.size === 0) return;
+
+    const mergedBucketGeos = [];
+    const mergedBucketMats = [];
+    for (const [mat, geoList] of materialBuckets.entries()) {
+      const bucketGeo = geoList.length === 1 ? geoList[0] : mergeGeometries(geoList, false);
+      if (geoList.length > 1) {
+        for (const g of geoList) g.dispose();
+      }
+      if (bucketGeo) {
+        mergedBucketGeos.push(bucketGeo);
+        mergedBucketMats.push(mat);
+      }
+    }
+
+    if (mergedBucketGeos.length === 0) {
+      restoreLowMergedStaticMeshes();
+      return;
+    }
+
+    const combinedGeo =
+      mergedBucketGeos.length === 1
+        ? mergedBucketGeos[0]
+        : mergeGeometries(mergedBucketGeos, true);
+    if (mergedBucketGeos.length > 1) {
+      for (const g of mergedBucketGeos) g.dispose();
+    }
+    if (!combinedGeo) {
+      restoreLowMergedStaticMeshes();
+      return;
+    }
+
+    const combinedMat = mergedBucketMats.length === 1 ? mergedBucketMats[0] : mergedBucketMats;
+    lowMergedMeshInstance = new THREE.Mesh(combinedGeo, combinedMat);
+    lowMergedMeshInstance.name = 'MergedStaticDeskPropsMesh';
+    lowMergedMeshInstance.castShadow = false;
+    lowMergedMeshInstance.receiveShadow = false;
+    lowMergedStaticGroup.add(lowMergedMeshInstance);
+    lowMergedStaticGroup.visible = true;
+  }
+
+  function syncLowStaticSceneOptimizations(tier) {
+    const isLow = tier === 'low';
+    if (roomEnv.roomRoot) {
+      roomEnv.roomRoot.visible = !isLow;
+    }
+    if (roomGlbRoot) {
+      roomGlbRoot.visible = !isLow;
+    }
+    if (isLow) {
+      rebuildLowMergedStaticDesk();
+    } else {
+      restoreLowMergedStaticMeshes();
+    }
+  }
+
   function syncGraphicsQualityUI(tier) {
     const label = tier.toUpperCase();
     document.body.classList.toggle('gfx-low', tier === 'low');
@@ -3004,7 +3252,7 @@ async function initApp() {
     renderer.setPixelRatio(getTargetPixelRatio(graphicsQuality));
     renderer.setSize(w, h);
     composer.setSize(w, h);
-    const newDrawSize = renderer.getDrawingBufferSize(new THREE.Vector2());
+    const newDrawSize = renderer.getDrawingBufferSize(_resizeDrawSizeVec);
     fxaaPass.material.uniforms['resolution'].value.set(
       1.0 / Math.max(1, newDrawSize.x),
       1.0 / Math.max(1, newDrawSize.y)
@@ -3026,25 +3274,42 @@ async function initApp() {
 
     resizeRendererAndComposer();
 
-    const useShadows = tier !== 'low';
+    const isLow = tier === 'low';
+    const useShadows = !isLow;
     renderer.shadowMap.enabled = useShadows;
     renderer.shadowMap.autoUpdate = false;
     if (useShadows && atmosphere.requestShadowMapUpdate) {
       atmosphere.requestShadowMapUpdate();
     }
 
-    if (atmosphere.lampGlowPoint) {
-      atmosphere.lampGlowPoint.visible = tier !== 'low';
+    if (atmosphere.setLowLightMode) {
+      atmosphere.setLowLightMode(isLow);
+    } else if (atmosphere.lampGlowPoint) {
+      atmosphere.lampGlowPoint.visible = !isLow;
     }
+    if (roomEnv.setLowLightMode) {
+      roomEnv.setLowLightMode(isLow);
+    }
+    if (microKart.setLowLightMode) {
+      microKart.setLowLightMode(isLow);
+    }
+    for (const entry of remoteKarts.values()) {
+      if (entry.kart && entry.kart.setLowLightMode) {
+        entry.kart.setLowLightMode(isLow);
+      }
+    }
+
     const baseSun = settings.sunIntensity ?? 0.0;
     scene.environmentIntensity =
-      tier === 'low'
+      isLow
         ? 0.0
         : tier === 'med'
           ? 0.06 + 0.45 * baseSun
           : 0.08 + 0.55 * baseSun;
 
     applyAllStaticMaterials(tier);
+    syncLowStaticSceneOptimizations(tier);
+    sync1PRoomAndCurtainVisibility(activeCameraMode);
     syncGraphicsQualityUI(tier);
     forceHudRender = true;
   }
@@ -3177,25 +3442,27 @@ async function initApp() {
   const mobileControlButtons = elMobileTouchControls
     ? Array.from(elMobileTouchControls.querySelectorAll('.mobile-ctrl-btn'))
     : [];
-  const activeTouchById = new Map(); // touch.identifier -> controlDir
-  const activePointerDirs = new Map(); // mouse/pen pointerId -> controlDir
+  const activePointerDirs = new Map(); // pointerId -> controlDir
 
   function applyMobileTouchState() {
-    const activeDirs = new Set();
-    for (const dir of activeTouchById.values()) {
-      if (dir) activeDirs.add(dir);
-    }
+    let f = false;
+    let b = false;
+    let l = false;
+    let r = false;
     for (const dir of activePointerDirs.values()) {
-      if (dir) activeDirs.add(dir);
+      if (dir === 'forward') f = true;
+      else if (dir === 'backward') b = true;
+      else if (dir === 'left') l = true;
+      else if (dir === 'right') r = true;
     }
-    const allDirs = ['left', 'right', 'forward', 'backward'];
-    for (const dir of allDirs) {
-      const isPressed = activeDirs.has(dir);
-      if (physics.setTouchKey) {
-        physics.setTouchKey(dir, isPressed);
-      }
+    if (physics.setTouchKey) {
+      physics.setTouchKey('left', l);
+      physics.setTouchKey('right', r);
+      physics.setTouchKey('forward', f);
+      physics.setTouchKey('backward', b);
     }
-    for (const btn of mobileControlButtons) {
+    for (let i = 0; i < mobileControlButtons.length; i++) {
+      const btn = mobileControlButtons[i];
       const dir = btn.dataset.control;
       const isPressed = Boolean(dir && physics.keys[dir]);
       btn.classList.toggle('is-pressed', isPressed);
@@ -3204,7 +3471,6 @@ async function initApp() {
   }
 
   function releaseAllMobileTouchControls() {
-    activeTouchById.clear();
     activePointerDirs.clear();
     if (physics.clearTouchKeys) {
       physics.clearTouchKeys();
@@ -3386,9 +3652,6 @@ async function initApp() {
     }
 
     // Release any held left/right button touches before switching to tilt
-    for (const [tid, dir] of Array.from(activeTouchById.entries())) {
-      if (dir === 'left' || dir === 'right') activeTouchById.delete(tid);
-    }
     for (const [pid, dir] of Array.from(activePointerDirs.entries())) {
       if (dir === 'left' || dir === 'right') activePointerDirs.delete(pid);
     }
@@ -3509,126 +3772,20 @@ async function initApp() {
     });
   }
 
-  function findControlBtnAtPoint(clientX, clientY) {
-    const hitEl = document.elementFromPoint(clientX, clientY);
-    const directBtn =
-      hitEl && hitEl.closest ? hitEl.closest('.mobile-ctrl-btn') : null;
-    if (directBtn && directBtn.dataset.control) {
-      return directBtn;
-    }
-    // Forgiving 14px thumb-drift halo around each button while sliding mid-corner
-    const haloPx = 14;
-    let bestBtn = null;
-    let bestDistSq = Infinity;
-    for (const btn of mobileControlButtons) {
-      const rect = btn.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) continue;
-      if (
-        clientX >= rect.left - haloPx &&
-        clientX <= rect.right + haloPx &&
-        clientY >= rect.top - haloPx &&
-        clientY <= rect.bottom + haloPx
-      ) {
-        const cx = (rect.left + rect.right) * 0.5;
-        const cy = (rect.top + rect.bottom) * 0.5;
-        const dx = clientX - cx;
-        const dy = clientY - cy;
-        const d2 = dx * dx + dy * dy;
-        if (d2 < bestDistSq) {
-          bestDistSq = d2;
-          bestBtn = btn;
-        }
-      }
-    }
-    return bestBtn;
-  }
-
   if (elMobileTouchControls && mobileControlButtons.length > 0) {
-    const syncTouchesFromEvent = (e) => {
-      if (e.target && e.target.closest && e.target.closest('.mobile-steer-mode-btn')) {
-        return;
-      }
-      if (e.cancelable) {
-        e.preventDefault();
-      }
-      const remainingIds = new Set();
-      const allTouches = e.touches || [];
-      for (let i = 0; i < allTouches.length; i++) {
-        const t = allTouches[i];
-        remainingIds.add(t.identifier);
-        const btn = findControlBtnAtPoint(t.clientX, t.clientY);
-        if (btn && btn.dataset.control) {
-          activeTouchById.set(t.identifier, btn.dataset.control);
-        } else if (activeTouchById.has(t.identifier)) {
-          activeTouchById.delete(t.identifier);
-        }
-      }
-      for (const id of Array.from(activeTouchById.keys())) {
-        if (!remainingIds.has(id)) {
-          activeTouchById.delete(id);
-        }
-      }
-      applyMobileTouchState();
-    };
-
-    elMobileTouchControls.addEventListener('touchstart', syncTouchesFromEvent, {
-      passive: false,
-    });
-    elMobileTouchControls.addEventListener('touchmove', syncTouchesFromEvent, {
-      passive: false,
-    });
-    elMobileTouchControls.addEventListener('touchend', syncTouchesFromEvent, {
-      passive: false,
-    });
-    elMobileTouchControls.addEventListener('touchcancel', syncTouchesFromEvent, {
-      passive: false,
-    });
     elMobileTouchControls.addEventListener('contextmenu', (e) => {
       e.preventDefault();
     });
-
-    // Ensure touch release outside control bounds cleanly frees that finger without disturbing other holds
-    window.addEventListener(
-      'touchend',
-      (e) => {
-        if (activeTouchById.size === 0) return;
-        const changed = e.changedTouches || [];
-        let touchedRemoved = false;
-        for (let i = 0; i < changed.length; i++) {
-          if (activeTouchById.delete(changed[i].identifier)) {
-            touchedRemoved = true;
-          }
-        }
-        if (touchedRemoved) {
-          applyMobileTouchState();
-        }
-      },
-      { passive: true }
-    );
-    window.addEventListener(
-      'touchcancel',
-      (e) => {
-        if (activeTouchById.size === 0) return;
-        const changed = e.changedTouches || [];
-        let touchedRemoved = false;
-        for (let i = 0; i < changed.length; i++) {
-          if (activeTouchById.delete(changed[i].identifier)) {
-            touchedRemoved = true;
-          }
-        }
-        if (touchedRemoved) {
-          applyMobileTouchState();
-        }
-      },
-      { passive: true }
-    );
 
     for (const btn of mobileControlButtons) {
       const dir = btn.dataset.control;
       if (!dir) continue;
 
       btn.addEventListener('pointerdown', (e) => {
-        if (e.pointerType === 'touch') return;
+        if (!hasSeenTouchInput && e.pointerType === 'touch') {
+          hasSeenTouchInput = true;
+          syncTouchControlsAvailability();
+        }
         e.preventDefault();
         e.stopPropagation();
         try {
@@ -3641,9 +3798,7 @@ async function initApp() {
       });
 
       const releasePointer = (e) => {
-        if (e.pointerType === 'touch') return;
-        if (activePointerDirs.has(e.pointerId)) {
-          activePointerDirs.delete(e.pointerId);
+        if (activePointerDirs.delete(e.pointerId)) {
           applyMobileTouchState();
         }
       };
@@ -3651,7 +3806,24 @@ async function initApp() {
       btn.addEventListener('pointerup', releasePointer);
       btn.addEventListener('pointercancel', releasePointer);
       btn.addEventListener('lostpointercapture', releasePointer);
+
+      // Guard against iOS Safari callout/zoom without layout-reflow hit testing
+      btn.addEventListener(
+        'touchstart',
+        (e) => {
+          if (e.cancelable) e.preventDefault();
+        },
+        { passive: false }
+      );
     }
+
+    const releaseStrayPointer = (e) => {
+      if (activePointerDirs.delete(e.pointerId)) {
+        applyMobileTouchState();
+      }
+    };
+    window.addEventListener('pointerup', releaseStrayPointer, { passive: true });
+    window.addEventListener('pointercancel', releaseStrayPointer, { passive: true });
 
     window.addEventListener('blur', releaseAllMobileTouchControls);
     document.addEventListener('visibilitychange', () => {
@@ -3865,6 +4037,7 @@ async function initApp() {
       const g = getGridOffsetForSlot(0);
       physics.setGridLateralOffset(g.lateralOffset, g.sOffset);
       physics.resetToStart();
+      snapChaseCameraToKart();
       physics.state.countdownLocked = true;
       clearAllRemoteKarts();
     } else {
@@ -3924,9 +4097,13 @@ async function initApp() {
     resetRemoteKartsToGrid(multiplayer.getPlayers());
     physics.setAutopilot(false);
     physics.resetToStart();
+    snapChaseCameraToKart();
     physics.state.countdownLocked = true;
     physics.state.raceClockActive = false;
     multiplayer.syncLocalCarState(physics.state, true);
+    if (typeof restartRenderLoop === 'function') {
+      restartRenderLoop();
+    }
     showWelcomeDialog();
   }
 
@@ -3990,8 +4167,12 @@ async function initApp() {
     cancelF1StartCountdown();
     physics.setGridLateralOffset(0.0, 0.0);
     physics.resetToStart();
+    snapChaseCameraToKart();
     hideFinishOverlay();
     hideLapSplit();
+    if (typeof restartRenderLoop === 'function') {
+      restartRenderLoop();
+    }
     showWelcomeDialog();
   };
 
@@ -4102,6 +4283,8 @@ async function initApp() {
       hideFinishOverlay();
       hideLapSplit();
       cancelF1StartCountdown();
+      snapChaseCameraToKart();
+      restartRenderLoop();
     } else if (e.code === 'KeyP') {
       if (multiplayer.isActiveRoom()) {
         physics.setAutopilot(false);
@@ -4381,7 +4564,29 @@ async function initApp() {
     return bestZ < Infinity ? bestZ : computeExactViewDepth(kartWorldPt);
   }
 
+  let activeRafId = null;
+
+  function cancelActiveAnimationFrame() {
+    if (activeRafId !== null) {
+      cancelAnimationFrame(activeRafId);
+      activeRafId = null;
+    }
+  }
+
+  function scheduleNextAnimationFrame() {
+    cancelActiveAnimationFrame();
+    activeRafId = requestAnimationFrame(animate);
+  }
+
+  function restartRenderLoop() {
+    cancelActiveAnimationFrame();
+    scheduleNextAnimationFrame();
+  }
+
+  window.addEventListener('beforeunload', cancelActiveAnimationFrame);
+
   function animate() {
+    activeRafId = null;
     const nowMs = performance.now();
     const rawDt = isScreenshotMode ? 1 / 60 : clock.getDelta();
     const dt = Math.min(Math.max(rawDt, 0.0), 0.05);
@@ -4582,7 +4787,7 @@ async function initApp() {
       // loading before running heavy WebGL renders
       if ((!allFourGlbsLoaded && elapsedMs < 15000) ||
           (!window.__deskRacerFontsReady && elapsedMs < 3500)) {
-        requestAnimationFrame(animate);
+        scheduleNextAnimationFrame();
         return;
       }
 
@@ -4590,19 +4795,20 @@ async function initApp() {
       screenshotFrameCounter++;
       if (screenshotFrameCounter >= 2 || elapsedMs >= 20000) {
         document.body.id = 'screenshot-ready';
+        cancelActiveAnimationFrame();
         return;
       }
-      requestAnimationFrame(animate);
+      scheduleNextAnimationFrame();
       return;
     }
 
     // 6. Render Active Quality Pipeline (HIGH = ACES Filmic Composer + Bokeh + Bloom + FXAA, LOW/MED = Direct Render)
     renderSceneNow();
 
-    requestAnimationFrame(animate);
+    scheduleNextAnimationFrame();
   }
 
-  animate();
+  restartRenderLoop();
 }
 
 initApp().catch((err) => {

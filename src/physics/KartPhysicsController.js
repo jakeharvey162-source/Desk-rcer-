@@ -341,12 +341,32 @@ export async function createKartPhysicsController(splineData, manifest, roadGeo)
   let onRaceFinishCallback = null;
   let onRailImpactCallback = null;
 
+  const ACTIVE_KEYS_LABELS = [
+    'NONE',
+    'W',
+    'A',
+    'W+A',
+    'S',
+    'W+S',
+    'A+S',
+    'W+A+S',
+    'D',
+    'W+D',
+    'A+D',
+    'W+A+D',
+    'S+D',
+    'W+S+D',
+    'A+S+D',
+    'W+A+S+D',
+  ];
+
   function computeActiveKeysStr() {
-    return (
-      [keys.forward && 'W', keys.left && 'A', keys.backward && 'S', keys.right && 'D']
-        .filter(Boolean)
-        .join('+') || 'NONE'
-    );
+    const mask =
+      (keys.forward ? 1 : 0) |
+      (keys.left ? 2 : 0) |
+      (keys.backward ? 4 : 0) |
+      (keys.right ? 8 : 0);
+    return ACTIVE_KEYS_LABELS[mask];
   }
 
   function computeRailZone(latOffset) {

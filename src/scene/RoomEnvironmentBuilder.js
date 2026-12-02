@@ -2099,6 +2099,13 @@ export function buildRoomEnvironment(scene, settings = {}) {
 
   let lastSunScale = -1;
   let lastLampScale = -1;
+  let lowLightMode = false;
+
+  function setLowLightMode(enabled) {
+    lowLightMode = Boolean(enabled);
+    edisonPointLight.visible = !lowLightMode;
+    roomBounceLight.visible = !lowLightMode;
+  }
 
   /**
    * Dynamically updates the Edison globe point light, South back wall orange gradient,
@@ -2114,6 +2121,8 @@ export function buildRoomEnvironment(scene, settings = {}) {
     lastSunScale = sunScale;
     lastLampScale = lampScale;
 
+    edisonPointLight.visible = !lowLightMode;
+    roomBounceLight.visible = !lowLightMode;
     edisonPointLight.intensity = 0.82 * lampScale;
     edisonWallGlowUniforms.uEdisonGlowScale.value = lampScale;
     roomBounceLight.intensity = 0.85 * lampScale;
@@ -2147,6 +2156,7 @@ export function buildRoomEnvironment(scene, settings = {}) {
     roomContactAoGroup,
     edisonPointLight,
     roomBounceLight,
+    setLowLightMode,
     calibrateRoomEnvironmentGlb: (glbScene) => {
       calibrateRoomEnvironmentGlb(glbScene, trackedMaterials);
       const s = lastSunScale >= 0 ? lastSunScale : (settings.sunIntensity ?? 0.65);

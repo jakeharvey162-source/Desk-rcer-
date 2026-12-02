@@ -855,11 +855,17 @@ export function buildMicroKart(options = {}) {
       fireLightPreviewTimer = Math.max(0.0, fireLightPreviewTimer - dt);
     }
     if (sparkFireLight) {
-      const showFireLight = isEmitting || fireLightPreviewTimer > 0;
-      const baseFireIntensity = 0.35 + Math.random() * 0.20;
-      sparkFireLight.intensity = showFireLight
-        ? baseFireIntensity * fireLightMultiplier
-        : THREE.MathUtils.lerp(sparkFireLight.intensity, 0.0, Math.min(1, dt * 12));
+      if (lowLightMode) {
+        sparkFireLight.visible = false;
+        sparkFireLight.intensity = 0.0;
+      } else {
+        sparkFireLight.visible = true;
+        const showFireLight = isEmitting || fireLightPreviewTimer > 0;
+        const baseFireIntensity = 0.35 + Math.random() * 0.20;
+        sparkFireLight.intensity = showFireLight
+          ? baseFireIntensity * fireLightMultiplier
+          : THREE.MathUtils.lerp(sparkFireLight.intensity, 0.0, Math.min(1, dt * 12));
+      }
     }
 
     if (emitCount > 0) {
@@ -1061,6 +1067,18 @@ export function buildMicroKart(options = {}) {
     sparkGeo.attributes.position.needsUpdate = true;
     sparkGeo.attributes.aLife.needsUpdate = true;
     hadActiveSparks = false;
+  }
+
+  let lowLightMode = false;
+  function setLowLightMode(enabled) {
+    lowLightMode = Boolean(enabled);
+    if (headlight) {
+      headlight.visible = !lowLightMode;
+    }
+    if (sparkFireLight) {
+      sparkFireLight.visible = !lowLightMode;
+      if (lowLightMode) sparkFireLight.intensity = 0.0;
+    }
   }
 
   function dispose() {
@@ -1299,6 +1317,7 @@ export function buildMicroKart(options = {}) {
     chassisGroup,
     sparkPoints,
     sparkFireLight,
+    setLowLightMode,
     setFireLightMultiplier,
     setCockpitRoadOnly,
     setLivery,

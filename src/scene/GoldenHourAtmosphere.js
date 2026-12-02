@@ -98,6 +98,18 @@ export function buildGoldenHourAtmosphere(scene) {
   lampKeyLight.shadow.radius = 1.15;
   lampKeyLight.shadow.autoUpdate = false;
   lampKeyLight.shadow.needsUpdate = true;
+  // Dedicated shadowless warm key DirectionalLight used ONLY in LOW/mobile mode (1 Hemi + 1 Dir cap)
+  const mobileKeyTarget = new THREE.Object3D();
+  mobileKeyTarget.position.set(-0.08, 0.0, 0.06);
+  atmosphereGroup.add(mobileKeyTarget);
+
+  const mobileKeyDirLight = new THREE.DirectionalLight(0xffcda0, 1.55);
+  mobileKeyDirLight.position.set(0.38, 0.56, -0.14);
+  mobileKeyDirLight.target = mobileKeyTarget;
+  mobileKeyDirLight.castShadow = false;
+  mobileKeyDirLight.visible = false;
+  atmosphereGroup.add(mobileKeyDirLight);
+
   atmosphereGroup.add(lampKeyLight);
 
   // Warm orange diffuser surface aura around the lamp head & corkscrew
@@ -476,8 +488,19 @@ export function buildGoldenHourAtmosphere(scene) {
   let lastSunScale = -1;
   let lastLampScale = -1;
   let lastMicScale = -1;
+  let lowLightMode = false;
+
+  function setLowLightMode(enabled) {
+    const nextLow = Boolean(enabled);
+    if (lowLightMode === nextLow) return;
+    lowLightMode = nextLow;
+    lastSunScale = -1;
+    lastLampScale = -1;
+    lastMicScale = -1;
+  }
 
   function requestShadowMapUpdate() {
+    if (lowLightMode) return;
     if (sunLight.visible) sunLight.shadow.needsUpdate = true;
     lampKeyLight.shadow.needsUpdate = true;
   }
@@ -519,35 +542,67 @@ export function buildGoldenHourAtmosphere(scene) {
       lastLampScale = lampScale;
       lastMicScale = micScale;
 
-      sunLight.visible = hasSun;
-      windowGlowLight.visible = hasSun;
-      goldenFillLight.visible = hasSun;
-      rimLight.visible = hasSun;
-      if (hasSun && !prevHasSun) {
-        sunLight.shadow.needsUpdate = true;
+      if (lowLightMode) {
+        // Strict LOW/Mobile Lighting Cap: 1 HemisphereLight + 1 DirectionalLight (0 PointLights, 0 SpotLights)
+        sunLight.visible = false;
+        windowGlowLight.visible = false;
+        goldenFillLight.visible = false;
+        rimLight.visible = false;
+        lampKeyLight.visible = false;
+        lampGlowPoint.visible = false;
+        kbBacklight.visible = false;
+        micPointLight.visible = false;
+        micSpotLight.visible = false;
+
+        hemiLight.visible = true;
+        hemiLight.color.setHex(0x4b587c);
+        hemiLight.groundColor.setHex(0x1f1914);
+        hemiLight.intensity = 0.44 + 0.12 * lampScale + 0.35 * sunScale;
+
+        mobileKeyDirLight.visible = true;
+        mobileKeyDirLight.intensity = 1.15 + 0.35 * lampScale + 0.45 * sunScale;
+
+        micAuraCone.visible = false;
+        micAuraMat.opacity = 0.0;
+        micAuraUniforms.uIntensity.value = 0.0;
+      } else {
+        mobileKeyDirLight.visible = false;
+        lampKeyLight.visible = true;
+        lampGlowPoint.visible = true;
+        kbBacklight.visible = true;
+        micSpotLight.visible = true;
+
+        sunLight.visible = hasSun;
+        windowGlowLight.visible = hasSun;
+        goldenFillLight.visible = hasSun;
+        rimLight.visible = hasSun;
+        if (hasSun && !prevHasSun) {
+          sunLight.shadow.needsUpdate = true;
+        }
+
+        // Dark Cozy Night-Time Desk Lamp Key Light + High-Contrast Shadows
+        sunLight.intensity = 0.85 * sunScale;
+        hemiLight.visible = true;
+        hemiLight.intensity = 0.045 + 0.025 * lampScale + 0.42 * sunScale;
+        hemiLight.color.setHex(0x1c2238);
+        hemiLight.groundColor.setHex(0x090706);
+        windowGlowLight.intensity = 0.50 * sunScale;
+        goldenFillLight.intensity = 0.24 * sunScale;
+        rimLight.intensity = 0.22 * sunScale;
+        lampKeyLight.intensity = 2.40 * lampScale;
+        lampGlowPoint.intensity = 0.45 * lampScale;
+        kbBacklight.intensity = 0.45;
+
+        // Ensure micAuraCone stays completely disabled/invisible
+        micAuraCone.visible = false;
+        micAuraMat.opacity = 0.0;
+        micAuraUniforms.uIntensity.value = 0.0;
+
+        // Localized blue microphone accent light
+        micPointLight.intensity = 0.0;
+        micPointLight.visible = false;
+        micSpotLight.intensity = 0.48 * micScale;
       }
-
-      // Dark Cozy Night-Time Desk Lamp Key Light + High-Contrast Shadows
-      sunLight.intensity = 0.85 * sunScale;
-      hemiLight.intensity = 0.045 + 0.025 * lampScale + 0.42 * sunScale;
-      hemiLight.color.setHex(0x1c2238);
-      hemiLight.groundColor.setHex(0x090706);
-      windowGlowLight.intensity = 0.50 * sunScale;
-      goldenFillLight.intensity = 0.24 * sunScale;
-      rimLight.intensity = 0.22 * sunScale;
-      lampKeyLight.intensity = 2.40 * lampScale;
-      lampGlowPoint.intensity = 0.45 * lampScale;
-      kbBacklight.intensity = 0.45;
-
-      // Ensure micAuraCone stays completely disabled/invisible
-      micAuraCone.visible = false;
-      micAuraMat.opacity = 0.0;
-      micAuraUniforms.uIntensity.value = 0.0;
-
-      // Localized blue microphone accent light
-      micPointLight.intensity = 0.0;
-      micPointLight.visible = false;
-      micSpotLight.intensity = 0.48 * micScale;
 
       // Dynamic Tone Mapping Exposure scaling: balanced warm night indoor exposure
       if (renderer) {
@@ -607,6 +662,7 @@ export function buildGoldenHourAtmosphere(scene) {
     roomFillLight,
     lampKeyLight,
     lampGlowPoint,
+    mobileKeyDirLight,
     micPointLight,
     micSpotLight,
     micAuraCone,
@@ -614,6 +670,7 @@ export function buildGoldenHourAtmosphere(scene) {
     sunbeamsGroup,
     godRayCurtainGroup,
     dustPoints,
+    setLowLightMode,
     requestShadowMapUpdate,
     updateAtmosphere,
     update: updateAtmosphere,
